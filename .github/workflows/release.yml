@@ -1,0 +1,47 @@
+name: Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lanprint-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and package
+        shell: pwsh
+        run: ./deploy/package.ps1 -Version $env:GITHUB_REF_NAME
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = $env:GITHUB_REF_NAME
+          $zip = "build/releases/LanPrint-Windows-$version.zip"
+          $notes = "docs/releases/$version.md"
+          $assets = @($zip, "$zip.sha256")
+          $names = @(gh release view $version --json assets --jq '.assets[].name' 2>$null)
+          if ($LASTEXITCODE -eq 0) {
+              if (($assets | Where-Object { (Split-Path -Leaf $_) -notin $names }).Count -ne 0) {
+                  throw 'An existing release is missing the expected assets.'
+              }
+              exit 0
+          }
+          $options = @('--verify-tag', '--title', "LanPrint $version")
+          if (Test-Path -LiteralPath $notes) { $options += @('--notes-file', $notes) }
+          else { $options += '--generate-notes' }
+          if ($version.Contains('-')) { $options += '--prerelease' }
+          gh release create $version @assets @options
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

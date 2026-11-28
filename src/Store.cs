@@ -45,6 +45,7 @@ sealed class Config
     public string signingKey;
     public bool paused;
     public string[] printers = new string[0];
+    public AccessPolicy policy = new AccessPolicy();
     public int maxMB = 30;
 }
 sealed class Job

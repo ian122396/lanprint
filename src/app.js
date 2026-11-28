@@ -5,7 +5,8 @@ const captions = {
     queued: "排队中", sending: "正在提交", submitted: "已交给 Windows 队列",
     failed: "提交失败", cancelled: "已取消", uncertain: "待核对"
 };
-const state = { config: null, draft: null, previewPage: 1, loadingFile: false, sending: false, unlock: 0, jobRequest: 0 };
+const state = { config: null, draft: null, previewPage: 1, textMode: false, loadingFile: false, sending: false, unlock: 0, jobRequest: 0 };
+let accessDraft = null;
 
 function node(tag, text, classes) {
     const item = document.createElement(tag);
@@ -38,11 +39,14 @@ function signOutView() {
     state.unlock++;
     state.config = null;
     state.draft = null;
+    state.textMode = false;
     state.loadingFile = state.sending = false;
     el("workspace").hidden = el("nav").hidden = true;
     el("login").hidden = false;
     el("code").value = "";
+    el("username").value = "";
     el("file").value = "";
+    el("print-text").value = "";
     clear(el("jobs"));
     document.querySelectorAll("dialog").forEach(closeDialog);
 }
@@ -64,6 +68,8 @@ function adjust() {
     fill(el("duplex"), [standard].concat(printer && printer.duplex ?
         [["one", "单面"], ["long", "双面 · 长边"], ["short", "双面 · 短边"]] : []));
     el("submit").disabled = !state.draft || !printer || state.config.paused || state.sending || state.loadingFile;
+    el("prepare-text").disabled = state.config.paused || state.loadingFile;
+    el("file-mode").disabled = el("text-mode").disabled = state.loadingFile;
 }
 function updateWorkspace() {
     const config = state.config;
@@ -72,7 +78,7 @@ function updateWorkspace() {
     el("manage").hidden = !config.admin;
     el("availability").textContent = config.paused ? "已暂停接单" : config.printers.length + " 台可选打印机";
     const banner = config.paused ? "管理员已暂停接收新任务，已排队任务继续处理。" :
-        config.printers.length ? "" : (config.admin ? "在「打印设置」中勾选需要开放的打印机。" : "当前没有开放的打印机，请联系管理员。");
+        config.printers.length ? "" : (config.admin ? "在「打印设置」中勾选需要开放的打印机。" : "当前账号没有可用打印机，请联系管理员。");
     el("banner").textContent = banner;
     el("banner").hidden = !banner;
     fill(el("printer"), config.printers.length ? config.printers.map(p => [p.name,
@@ -95,13 +101,17 @@ async function initialize() {
 }
 function showDraft() {
     const draft = state.draft;
-    el("drop").hidden = Boolean(draft);
+    el("input-modes").hidden = Boolean(draft);
+    el("drop").hidden = Boolean(draft) || state.textMode;
+    el("text-form").hidden = Boolean(draft) || !state.textMode;
+    el("file-mode").setAttribute("aria-pressed", String(!state.textMode));
+    el("text-mode").setAttribute("aria-pressed", String(state.textMode));
     el("preview").hidden = !draft;
     if (draft) {
         el("filename").textContent = draft.name;
         const page = state.previewPage;
-        el("page-count").textContent = draft.count + " 页" + (draft.office ? " · 已转换为 PDF" : " · 首页预览");
-        el("preview-pages").hidden = !draft.office || draft.count === 1;
+        el("page-count").textContent = draft.count + " 页" + (draft.text ? " · A4 纵向" : draft.office ? " · 已转换为 PDF" : "");
+        el("preview-pages").hidden = !(draft.pagePreview || draft.office) || draft.count === 1;
         el("preview-prev").disabled = page === 1;
         el("preview-next").disabled = page === draft.count;
         el("preview-page").textContent = "第 " + page + " 页，共 " + draft.count + " 页";
@@ -119,26 +129,33 @@ function showDraft() {
 }
 function setDraft(draft) {
     state.draft = draft;
+    state.textMode = Boolean(draft.text);
     state.previewPage = 1;
     el("upload-status").textContent = "";
     el("print-status").textContent = "";
     el("pages").value = "";
 }
-async function upload(file) {
+function upload(file) {
     if (!file || state.loadingFile || state.sending || state.config.paused) return;
     if (file.size > state.config.maxMB * 1048576) {
         el("upload-status").textContent = "文件超过 " + state.config.maxMB + " MB。";
         return;
     }
+    const message = /\.(docx|pptx|xlsx)$/i.test(file.name)
+        ? "正在上传、转换为 PDF 并生成预览…" : "正在上传并生成预览…";
+    return prepareDraft(() => api("/api/uploads", undefined, file), message);
+}
+async function prepareDraft(request, message) {
+    if (!state.config || state.loadingFile || state.sending || state.config.paused) return;
     const epoch = state.unlock;
     state.loadingFile = true;
-    el("upload-status").textContent = /\.(docx|pptx|xlsx)$/i.test(file.name)
-        ? "正在上传、转换为 PDF 并生成预览…" : "正在上传并生成预览…";
+    el("upload-status").textContent = message;
     adjust();
     try {
-        const draft = await api("/api/uploads", undefined, file);
+        const draft = await request();
         if (state.unlock !== epoch) return;
         setDraft(draft);
+        if (draft.text) el("print-text").value = "";
     } catch (error) {
         if (state.unlock === epoch) el("upload-status").textContent = error.message;
     } finally {
@@ -266,12 +283,144 @@ async function settings() {
         el("settings-status").textContent = "";
     } catch (error) { el("settings-status").textContent = error.message; }
 }
+function accessField(caption, value, maxLength, secret, onChange) {
+    const label = node("label", caption);
+    const field = node("input");
+    field.value = value || "";
+    field.maxLength = maxLength;
+    field.required = !secret;
+    if (secret) {
+        field.type = "password";
+        field.autocomplete = "new-password";
+    }
+    field.addEventListener("input", () => onChange(field.value));
+    label.appendChild(field);
+    return label;
+}
+function accessCheck(caption, checked, onChange) {
+    const label = node("label", null, "check");
+    const input = node("input");
+    input.type = "checkbox";
+    input.checked = checked;
+    input.addEventListener("change", () => onChange(input.checked));
+    label.appendChild(input);
+    label.appendChild(node("span", caption));
+    return label;
+}
+function accessChoices(title, choices, selected, onChange) {
+    const fields = node("fieldset");
+    fields.appendChild(node("legend", title));
+    if (!choices.length) fields.appendChild(node("small", "暂无可选项。"));
+    choices.forEach(([value, caption]) => fields.appendChild(accessCheck(caption, selected.includes(value), checked => {
+        selected = checked ? selected.concat(value) : selected.filter(item => item !== value);
+        onChange(selected);
+    })));
+    return fields;
+}
+function accessItem(remove) {
+    const item = node("div", null, "access-item");
+    const button = node("button", "移除", "link");
+    button.type = "button";
+    button.addEventListener("click", remove);
+    item.appendChild(button);
+    return item;
+}
+function renderAccess() {
+    const groups = el("access-groups"), users = el("access-users");
+    clear(groups);
+    clear(users);
+    if (!accessDraft) return;
+    el("shared-code").checked = accessDraft.sharedCode;
+    const printers = accessDraft.printers.map(name => [name, name]);
+    accessDraft.groups.forEach((group, index) => {
+        const item = accessItem(() => {
+            accessDraft.groups.splice(index, 1);
+            accessDraft.users.forEach(user => { user.groupIds = user.groupIds.filter(id => id !== group.id); });
+            renderAccess();
+        });
+        const name = accessField("组名", group.name, 50, false, value => { group.name = value; });
+        name.addEventListener("change", () => {
+            Array.from(users.querySelectorAll("[data-group]")).filter(label => label.dataset.group === group.id)
+                .forEach(label => { label.textContent = group.name || "未命名组"; });
+        });
+        item.appendChild(name);
+        item.appendChild(accessChoices("允许的打印机", printers, group.printers, values => { group.printers = values; }));
+        groups.appendChild(item);
+    });
+    accessDraft.users.forEach((user, index) => {
+        const item = accessItem(() => {
+            accessDraft.users.splice(index, 1);
+            renderAccess();
+        });
+        item.appendChild(accessField("账号名", user.name, 32, false, value => { user.name = value; }));
+        const code = accessField(user.id ? "新访问码（留空保留）" : "访问码", user.code, 128, true, value => { user.code = value; });
+        code.querySelector("input").required = !user.id;
+        item.appendChild(code);
+        item.appendChild(accessCheck("启用账号", user.enabled, value => { user.enabled = value; }));
+        const fields = node("fieldset");
+        fields.appendChild(node("legend", "所属用户组"));
+        if (!accessDraft.groups.length) fields.appendChild(node("small", "请先添加用户组。"));
+        accessDraft.groups.forEach(group => {
+            const label = accessCheck(group.name || "未命名组", user.groupIds.includes(group.id), checked => {
+                user.groupIds = checked ? user.groupIds.concat(group.id) : user.groupIds.filter(id => id !== group.id);
+            });
+            label.querySelector("span").dataset.group = group.id;
+            fields.appendChild(label);
+        });
+        item.appendChild(fields);
+        users.appendChild(item);
+    });
+}
+async function openAccess() {
+    const dialog = el("access-dialog");
+    closeDialog(el("settings-dialog"));
+    el("access-fields").disabled = true;
+    el("access-status").textContent = "正在读取用户与权限…";
+    openDialog(dialog);
+    try {
+        const draft = await api("/api/access");
+        if (!dialog.open) return;
+        accessDraft = draft;
+        renderAccess();
+        el("access-fields").disabled = false;
+        el("access-status").textContent = "";
+    } catch (error) { el("access-status").textContent = error.message; }
+}
+el("manage-access").addEventListener("click", openAccess);
+el("access-dialog").addEventListener("close", () => {
+    accessDraft = null;
+    renderAccess();
+});
+el("shared-code").addEventListener("change", event => { accessDraft.sharedCode = event.target.checked; });
+el("add-group").addEventListener("click", () => {
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, "0")).join("");
+    accessDraft.groups.push({ id, name: "", printers: [] });
+    renderAccess();
+    el("access-groups").lastElementChild.querySelector("input").focus();
+});
+el("add-user").addEventListener("click", () => {
+    accessDraft.users.push({ name: "", code: "", enabled: true, groupIds: [] });
+    renderAccess();
+    el("access-users").lastElementChild.querySelector("input").focus();
+});
+el("access-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!accessDraft) return;
+    const fields = el("access-fields");
+    fields.disabled = true;
+    el("access-status").textContent = "正在保存…";
+    try {
+        await api("/api/access", accessDraft);
+        closeDialog(el("access-dialog"));
+    } catch (error) { el("access-status").textContent = error.message; }
+    finally { fields.disabled = false; }
+});
 el("login-form").addEventListener("submit", async event => {
     event.preventDefault();
     el("login-error").textContent = "";
     const button = event.currentTarget.querySelector("button");
     button.disabled = true;
-    try { await api("/api/login", { code: el("code").value }); await initialize(); }
+    try { await api("/api/login", { username: el("username").value, code: el("code").value }); await initialize(); }
     catch (error) { el("login-error").textContent = error.message; }
     finally { button.disabled = false; }
 });
@@ -325,6 +474,17 @@ el("logout").addEventListener("click", async () => {
     }
 });
 el("file").addEventListener("change", event => upload(event.target.files[0]));
+el("file-mode").addEventListener("click", () => { state.textMode = false; showDraft(); });
+el("text-mode").addEventListener("click", () => {
+    state.textMode = true;
+    showDraft();
+    el("print-text").focus();
+});
+el("text-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const text = el("print-text").value;
+    prepareDraft(() => api("/api/text", { text }), "正在排版并生成预览…");
+});
 el("preview-prev").addEventListener("click", () => { state.previewPage--; showDraft(); });
 el("preview-next").addEventListener("click", () => { state.previewPage++; showDraft(); });
 el("image").addEventListener("error", () => {
@@ -334,7 +494,12 @@ el("image").addEventListener("error", () => {
     }
 });
 el("change").addEventListener("click", () => {
-    if (!state.sending) { state.draft = null; showDraft(); el("file").click(); }
+    if (!state.sending) {
+        state.draft = null;
+        showDraft();
+        if (state.textMode) el("print-text").focus();
+        else el("file").click();
+    }
 });
 el("drop").addEventListener("dragover", event => { event.preventDefault(); el("drop").classList.add("drag"); });
 el("drop").addEventListener("dragleave", () => el("drop").classList.remove("drag"));

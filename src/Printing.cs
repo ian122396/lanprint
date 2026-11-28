@@ -143,7 +143,8 @@ static class Printing
             bool inspect = mode == "--inspect";
             bool office = Office.Supports(job.type);
             if (office && inspect) Office.ConvertToPdf(id, job.type);
-            string format = office ? "pdf" : job.type;
+            if (job.type == "text" && inspect) TextPrinting.CreatePdf(Data.FileOf(id, ".text"), DocumentPath(job));
+            string format = IsPdf(job.type) ? "pdf" : job.type;
             using (var item = new Printable(DocumentPath(job), format)) {
                 if (inspect) {
                     using (var preview = item.Render(1, 680)) preview.Save(PreviewPath(id, 1), ImageFormat.Jpeg);
@@ -172,8 +173,10 @@ static class Printing
 
     public static string DocumentPath(Job job)
     {
-        return Data.FileOf(job.id, "." + (Office.Supports(job.type) ? "pdf" : job.type));
+        return Data.FileOf(job.id, "." + (IsPdf(job.type) ? "pdf" : job.type));
     }
+
+    public static bool IsPdf(string type) { return type == "pdf" || type == "text" || Office.Supports(type); }
 
     public static string PreviewPath(string id, int page)
     {

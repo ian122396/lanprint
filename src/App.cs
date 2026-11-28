@@ -88,6 +88,7 @@ static class App
             using (var held = new FileStream(Path.Combine(Data.Root, "instance.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) {
                 config = File.Exists(Settings) ? Data.Read<Config>(Settings) :
                     new Config { access = RandomHex(5), admin = RandomHex(10), signingKey = RandomHex(32) };
+                if (config.policy == null) config.policy = new AccessPolicy();
                 if (!File.Exists(Settings)) Data.Write(Settings, config);
                 if (args.Contains("--init")) { ShowInfo(config); return 0; }
                 if (!HttpListener.IsSupported) {
@@ -186,6 +187,7 @@ static class App
     {
         public string owner;
         public bool admin;
+        public string stamp;
     }
     static string RandomHex(int length)
     {
@@ -195,7 +197,7 @@ static class App
     }
     static bool Id(string id)
     {
-        return id != null && id.Length == 32 && id.All(c => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+        return AccessPolicy.ValidId(id);
     }
     static bool Equal(string a, string b)
     {
@@ -215,33 +217,67 @@ static class App
         if (cookie == null) return null;
         var parts = cookie.Value.Split('.');
         long expiry;
-        if (parts.Length != 4 || !Id(parts[0]) || (parts[1] != "p" && parts[1] != "a") ||
-            !long.TryParse(parts[2], out expiry) || expiry <= Data.Now ||
-            !Equal(parts[3], Sign(string.Join(".", parts.Take(3))))) return null;
-        return new Session { owner = parts[0], admin = parts[1] == "a" };
+        if (parts.Length != 4 || !Id(parts[0]) || !long.TryParse(parts[2], out expiry) || expiry <= Data.Now) return null;
+        string kind = parts[1];
+        if (kind != "a" && kind != "p" && !(kind.Length == 33 && kind[0] == 'u' && Id(kind.Substring(1)))) return null;
+        var session = new Session { owner = parts[0], admin = kind == "a", stamp = kind[0] == 'u' ? kind.Substring(1) : null };
+        lock (Gate) {
+            return Equal(parts[3], Sign(string.Join(".", parts.Take(3)))) && Active(session) ? session : null;
+        }
+    }
+    // Called with Gate held.
+    static bool Active(Session session)
+    {
+        if (session.stamp == null) return session.admin || config.policy.sharedCode;
+        var account = config.policy.Find(session.owner);
+        return account != null && account.enabled && account.stamp == session.stamp;
+    }
+    static int LoginAttempts(string remote)
+    {
+        if (Data.Now >= loginWindow) { Attempts.Clear(); totalAttempts = 0; loginWindow = Data.Now + 300; }
+        int attempts;
+        Attempts.TryGetValue(remote, out attempts);
+        if (attempts >= 12 || totalAttempts >= 100) throw new Problem(429, "尝试次数过多，请稍后再试。");
+        return attempts;
     }
     static void SignIn(HttpListenerContext context)
     {
-        var code = ReadBody<Dictionary<string, string>>(context.Request, 1024);
+        var code = ReadBody<Dictionary<string, string>>(context.Request, 2048);
         string supplied;
-        if (code == null || !code.TryGetValue("code", out supplied) || supplied == null || supplied.Length > 40)
+        if (code == null || !code.TryGetValue("code", out supplied) || string.IsNullOrEmpty(supplied) || supplied.Length > 128)
             throw new Problem(400, "请输入访问码。");
-        bool admin = Equal(supplied.Trim().ToLowerInvariant(), config.admin);
+        string name;
+        code.TryGetValue("username", out name);
+        name = (name ?? "").Trim();
+        if (name.Length > 32) throw new Problem(400, "账号名过长。");
         string remote = context.Request.RemoteEndPoint.Address.ToString();
+        PrintAccount account = null;
         lock (Gate) {
-            if (Data.Now >= loginWindow) { Attempts.Clear(); totalAttempts = 0; loginWindow = Data.Now + 300; }
-            int count;
-            Attempts.TryGetValue(remote, out count);
-            if (count >= 12 || totalAttempts >= 100) throw new Problem(429, "尝试次数过多，请稍后再试。");
-            if (!admin && !Equal(supplied.Trim().ToLowerInvariant(), config.access)) {
+            LoginAttempts(remote);
+            if (name.Length > 0) account = config.policy.users.FirstOrDefault(user => user.name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        }
+        bool verified = name.Length > 0 && AccessPolicy.CheckCode(account, supplied);
+        bool admin = false;
+        string cookie;
+        lock (Gate) {
+            int count = LoginAttempts(remote);
+            string legacy = supplied.Trim().ToLowerInvariant();
+            admin = name.Length == 0 && Equal(legacy, config.admin);
+            bool allowed = name.Length > 0
+                ? verified && object.ReferenceEquals(account, config.policy.Find(account.id))
+                : admin || (config.policy.sharedCode && Equal(legacy, config.access));
+            if (!allowed) {
                 Attempts[remote] = count + 1;
                 totalAttempts++;
-                throw new Problem(401, "访问码不正确。");
+                throw new Problem(401, "账号或访问码不正确。");
             }
+            var existing = name.Length == 0 ? Authenticate(context.Request) : null;
+            string owner = name.Length > 0 ? account.id : existing != null && existing.stamp == null ? existing.owner : RandomHex(16);
+            string kind = name.Length > 0 ? "u" + account.stamp : admin ? "a" : "p";
+            string value = owner + "." + kind + "." + (Data.Now + 24 * Hour);
+            cookie = value + "." + Sign(value);
         }
-        var existing = Authenticate(context.Request);
-        string value = (existing == null ? RandomHex(16) : existing.owner) + "." + (admin ? "a" : "p") + "." + (Data.Now + 24 * Hour);
-        context.Response.AppendHeader("Set-Cookie", "lanprint=" + value + "." + Sign(value) + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400");
+        context.Response.AppendHeader("Set-Cookie", "lanprint=" + cookie + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400");
         Send(context, new { admin = admin });
     }
 
@@ -272,7 +308,7 @@ static class App
                 Send(c, new { ok = true }); return;
             }
             if (method == "GET" && path == "/api/bootstrap") {
-                lock (Gate) Send(c, new { admin = session.admin, paused = config.paused, maxMB = config.maxMB, printers = Enabled(), office = Office.Available,
+                lock (Gate) Send(c, new { admin = session.admin, paused = config.paused, maxMB = config.maxMB, printers = Enabled(session), office = Office.Available,
                     addresses = Interfaces().Select(n => "http://" + n.Address + ":" + Port + "/").Distinct().ToArray() });
                 return;
             }
@@ -285,6 +321,13 @@ static class App
                 return;
             }
             if (method == "POST" && path == "/api/uploads") { Upload(c, session); return; }
+            if (method == "POST" && path == "/api/text") { PrepareText(c, session); return; }
+            if (path == "/api/access") {
+                if (!session.admin) throw new Problem(403, "需要管理员权限。");
+                if (method == "POST") UpdateAccess(c);
+                else lock (Gate) Send(c, config.policy.ForAdmin(AccessPrinterNames()));
+                return;
+            }
             if (path == "/api/settings") {
                 if (!session.admin) throw new Problem(403, "需要管理员权限。");
                 if (method == "POST") UpdateSettings(c);
@@ -372,7 +415,7 @@ static class App
     {
         return new { id = j.id, name = j.name, printer = j.printer, state = j.state, note = j.note,
             count = j.count, copies = j.copies, pages = j.pages, spoolId = j.spoolId, created = j.created, updated = j.updated,
-            office = Office.Supports(j.type), canRecall = canRecall };
+            office = Office.Supports(j.type), text = j.type == "text", pagePreview = Printing.IsPdf(j.type), canRecall = canRecall };
     }
     static bool CanRecall(Job job, Session session)
     {
@@ -380,7 +423,14 @@ static class App
             (job.state == "submitted" || job.state == "failed" || job.state == "cancelled" || job.state == "uncertain") &&
             File.Exists(Printing.DocumentPath(job)) && File.Exists(Printing.PreviewPath(job.id, 1));
     }
-    static Printer[] Enabled() { return catalog.Where(printer => config.printers.Contains(printer.name, StringComparer.OrdinalIgnoreCase)).ToArray(); }
+    static Printer[] Enabled(Session session)
+    {
+        if (!Active(session)) return new Printer[0];
+        var visible = catalog.Where(printer => config.printers.Contains(printer.name, StringComparer.OrdinalIgnoreCase));
+        if (session.stamp == null) return visible.ToArray();
+        var allowed = config.policy.AllowedPrinters(config.policy.Find(session.owner));
+        return visible.Where(printer => allowed.Contains(printer.name)).ToArray();
+    }
 
     static void Preview(HttpListenerContext c, string id, Session session)
     {
@@ -391,9 +441,10 @@ static class App
         byte[] bytes = null;
         string path;
         lock (Gate) {
+            if (!Active(session)) throw new Problem(401, "请重新登录。");
             var job = Owned(id, session);
-            if (job.state != "draft") throw new Problem(404, "预览已过期。");
-            if (page < 1 || page > job.count || (page > 1 && !Office.Supports(job.type)))
+            if (job.owner != session.owner || job.state != "draft") throw new Problem(404, "预览已过期。");
+            if (page < 1 || page > job.count || (page > 1 && !Printing.IsPdf(job.type)))
                 throw new Problem(400, "预览页码超出范围。");
             path = Printing.PreviewPath(id, page);
             if (File.Exists(path)) bytes = File.ReadAllBytes(path);
@@ -405,6 +456,7 @@ static class App
                 using (var proc = StartWorker("--preview", id, " " + page.ToString(CultureInfo.InvariantCulture)))
                     WaitForWorker(proc, 20000);
                 lock (Gate) {
+                    if (!Active(session)) throw new Problem(401, "请重新登录。");
                     var job = store.Get(id);
                     if (job == null) Data.Delete(path);
                     if (job == null || job.state != "draft") throw new Problem(404, "预览已过期。");
@@ -428,26 +480,46 @@ static class App
         if (office && !Office.Available) throw new Problem(503, "打印主机尚未启用 Office 文件转换。");
         if (!office && type != "pdf" && type != "jpg" && type != "jpeg" && type != "png")
             throw new Problem(415, Office.Available ? "请选择 PDF、JPG、PNG、DOCX、PPTX 或 XLSX。" : "请选择 PDF、JPG 或 PNG。");
+        PrepareDraft(c, session, name, type, c.Request.ContentLength64, (file, max) => Copy(c.Request.InputStream, file, max));
+    }
+
+    sealed class TextInput { public string text = null; }
+
+    static void PrepareText(HttpListenerContext c, Session session)
+    {
+        var input = ReadBody<TextInput>(c.Request, 256 * 1024);
+        if (input == null || string.IsNullOrWhiteSpace(input.text)) throw new Problem(400, "请先粘贴要打印的文本。");
+        if (input.text.Length > TextPrinting.MaxCharacters) throw new Problem(413, "粘贴文本最多 40000 个字符。");
+        var bytes = Utf8.GetBytes(input.text);
+        string name = "粘贴文本 " + DateTime.Now.ToString("MM-dd HHmm", CultureInfo.InvariantCulture) + ".pdf";
+        PrepareDraft(c, session, name, "text", bytes.Length, (file, max) => file.Write(bytes, 0, bytes.Length));
+    }
+
+    static void PrepareDraft(HttpListenerContext c, Session session, string name, string type, long length, Action<Stream, long> write)
+    {
         if (!Inspectors.WaitOne(0)) throw new Problem(503, "有其他文件正在处理，请稍后再试。");
         var job = new Job { id = RandomHex(16), owner = session.owner, name = name, type = type, created = Data.Now };
+        string source = Data.FileOf(job.id, "." + type);
+        bool office = Office.Supports(type);
         bool saved = false;
         try {
             long max;
             lock (Gate) {
+                if (!Active(session)) throw new Problem(401, "请重新登录。");
                 if (config.paused) throw new Problem(409, "管理员已暂停接单。");
                 max = 1048576L * config.maxMB;
-                if (c.Request.ContentLength64 > max) throw new Problem(413, "文件超过上传大小限制。");
+                if (length > max) throw new Problem(413, "文件超过上传大小限制。");
                 ReserveDraft(job, max);
                 saved = true;
             }
-            using (var file = new FileStream(Data.FileOf(job.id, ext), FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
-                Copy(c.Request.InputStream, file, max);
+            using (var file = new FileStream(source, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                write(file, max);
                 file.Flush(true);
             }
             var result = RunWorker("--inspect", job, office ? Office.InspectTimeout : 35000);
             if (office) Office.Cleanup(job.id);
             if (result.stage != "done") throw new Problem(422, result.error ?? "文件检查超时。");
-            if (office) Data.Delete(Data.FileOf(job.id, ext));
+            if (office || type == "text") Data.Delete(source);
             lock (Gate) {
                 job.count = result.count;
                 State(job, "draft", null);
@@ -467,6 +539,7 @@ static class App
         FileStream document = null, preview = null;
         try {
             lock (Gate) {
+                if (!Active(session)) throw new Problem(401, "请重新登录。");
                 var original = store.Get(id);
                 if (original == null || original.owner != session.owner)
                     throw new Problem(404, "找不到这份历史文件。");
@@ -529,13 +602,15 @@ static class App
     {
         var options = ReadBody<Options>(c.Request, 8192);
         lock (Gate) {
+            if (!Active(session)) throw new Problem(401, "请重新登录。");
             var job = Owned(id, session);
             if (job.state == "draft") {
+                if (job.owner != session.owner) throw new Problem(404, "任务不存在或已过期。");
                 if (config.paused) throw new Problem(409, "管理员已暂停接单。");
                 if (options == null || options.copies < 1 || options.copies > 10)
                     throw new Problem(400, "份数须在 1 至 10 之间。");
-                var printer = Enabled().FirstOrDefault(p => p.name == options.printer);
-                if (printer == null) throw new Problem(400, "请选择一台管理员已开放的打印机。");
+                var printer = Enabled(session).FirstOrDefault(p => p.name == options.printer);
+                if (printer == null) throw new Problem(403, "当前账号无权使用这台打印机，或打印机已停用。");
                 if (options.paper != "default" && !printer.sizes.Contains(options.paper)) throw new Problem(400, "所选纸张不可用。");
                 if (options.color != "default" && (!printer.color || (options.color != "color" && options.color != "mono")))
                     throw new Problem(400, "所选颜色模式不可用。");
@@ -583,11 +658,38 @@ static class App
             var valid = catalog.Select(p => p.name).Concat(config.printers).ToArray();
             if (update.printers.Any(name => !valid.Contains(name))) throw new Problem(400, "选中的打印机已不可用。");
             var replacement = new Config { paused = update.paused, maxMB = update.maxMB, printers = update.printers.Distinct().ToArray(),
-                access = config.access, admin = config.admin, signingKey = config.signingKey };
+                access = config.access, admin = config.admin, signingKey = config.signingKey, policy = config.policy };
             Data.Write(Settings, replacement);
             config = replacement;
         }
         Send(context, new { ok = true });
+    }
+
+    static string[] AccessPrinterNames()
+    {
+        return catalog.Select(p => p.name).Concat(config.printers)
+            .Concat(config.policy.groups.SelectMany(group => group.printers))
+            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+    }
+
+    static void UpdateAccess(HttpListenerContext context)
+    {
+        var edit = ReadBody<AccessUpdate>(context.Request, 512 * 1024);
+        AccessPolicy previous;
+        HashSet<string> printers;
+        lock (Gate) {
+            previous = config.policy;
+            printers = new HashSet<string>(AccessPrinterNames(), StringComparer.OrdinalIgnoreCase);
+        }
+        var policy = previous.Apply(edit, printers);
+        lock (Gate) {
+            if (!object.ReferenceEquals(previous, config.policy)) throw new Problem(409, "设置已更新，请重新打开用户与权限。");
+            var replacement = new Config { paused = config.paused, maxMB = config.maxMB, printers = config.printers,
+                access = config.access, admin = config.admin, signingKey = config.signingKey, policy = policy };
+            Data.Write(Settings, replacement);
+            config = replacement;
+            Send(context, policy.ForAdmin(AccessPrinterNames()));
+        }
     }
 
     static void RefreshPrinters()
@@ -595,7 +697,10 @@ static class App
         while (true) {
             try {
 #if TEST
-                catalog = new[] { new Printer { name = "Test Queue", capabilitiesKnown = true, color = true, duplex = true, sizes = new[] { "A4", "Letter" } } };
+                catalog = new[] {
+                    new Printer { name = "Test Queue", capabilitiesKnown = true, color = true, duplex = true, sizes = new[] { "A4", "Letter" } },
+                    new Printer { name = "Alternate Test Queue", capabilitiesKnown = true, sizes = new[] { "A4" } }
+                };
 #else
                 RefreshPrinterCatalog();
 #endif

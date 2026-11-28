@@ -25,8 +25,10 @@
     <section class="card login" id="login" hidden>
       <h1>进入打印台</h1>
       <form id="login-form">
+        <label for="username">账号（个人账号填写）</label>
+        <input id="username" maxlength="32" autocomplete="username" spellcheck="false">
         <label for="code">访问码</label>
-        <input id="code" type="password" autocomplete="current-password" spellcheck="false" required>
+        <input id="code" type="password" maxlength="128" autocomplete="current-password" spellcheck="false" required>
         <p id="login-error" role="alert" class="error"></p>
         <button class="primary" type="submit">进入</button>
       </form>
@@ -38,12 +40,22 @@
       <div class="grid">
         <section class="card upload" aria-labelledby="upload-title">
           <h2 id="upload-title">打印文件</h2>
+          <div id="input-modes" class="input-modes" aria-label="材料来源">
+            <button id="file-mode" class="link" type="button" aria-pressed="true">上传文件</button>
+            <button id="text-mode" class="link" type="button" aria-pressed="false">粘贴文本</button>
+          </div>
           <label id="drop" class="drop" for="file">
             <span class="drop-icon" aria-hidden="true">↑</span>
             <strong>点击选择文件</strong>
             <span id="file-rules" class="muted">PDF、JPG 或 PNG</span>
             <input type="file" id="file" accept=".pdf,.jpg,.jpeg,.png">
           </label>
+          <form id="text-form" hidden>
+            <label for="print-text">要打印的文本</label>
+            <textarea id="print-text" maxlength="40000" rows="8" required aria-describedby="text-layout"></textarea>
+            <small id="text-layout">A4 纵向 · 自动折行和分页</small>
+            <button id="prepare-text" type="submit" class="primary">生成预览</button>
+          </form>
           <div id="preview" hidden>
             <div class="filebar">
               <div><strong id="filename"></strong><small id="page-count"></small></div>
@@ -92,6 +104,22 @@
       <fieldset><legend>开放的打印机</legend><div id="installed"></div></fieldset>
       <p id="settings-status" class="error" role="status"></p>
       <button class="primary" id="save-settings" type="submit">保存设置</button>
+      <button class="link" id="manage-access" type="button">用户与权限</button>
+    </form>
+  </dialog>
+  <dialog id="access-dialog">
+    <div class="section-heading"><h2>用户与权限</h2><button class="link close" type="button">关闭</button></div>
+    <form id="access-form">
+      <fieldset id="access-fields" disabled>
+      <label class="check"><input id="shared-code" type="checkbox">保留原普通打印码</label>
+      <small>个人账号只显示所属组中已开放的打印机。</small>
+      <div class="section-heading access-heading"><h3>用户组</h3><button id="add-group" class="link" type="button">添加用户组</button></div>
+      <div id="access-groups"></div>
+      <div class="section-heading access-heading"><h3>个人账号</h3><button id="add-user" class="link" type="button">添加用户</button></div>
+      <div id="access-users"></div>
+      <p id="access-status" class="error" role="status"></p>
+      <button class="primary" id="save-access" type="submit">保存用户与权限</button>
+      </fieldset>
     </form>
   </dialog>
   <dialog id="share-dialog">
