@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f2f5f7">
+  <title>内网打印台</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/qr.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="mast">
+    <div class="mast-inner">
+      <span class="mark" aria-hidden="true">▤</span>
+      <a class="brand" href="/">内网打印台</a>
+      <nav id="nav" hidden aria-label="页面操作">
+        <button id="share" class="link" type="button">手机访问</button>
+        <button id="manage" class="link" type="button" hidden>打印设置</button>
+        <button id="logout" class="link" type="button">退出</button>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <section class="card login" id="login" hidden>
+      <h1>进入打印台</h1>
+      <form id="login-form">
+        <label for="code">访问码</label>
+        <input id="code" type="password" autocomplete="current-password" spellcheck="false" required>
+        <p id="login-error" role="alert" class="error"></p>
+        <button class="primary" type="submit">进入</button>
+      </form>
+    </section>
+    <p id="connection" class="notice" role="status">正在连接打印主机…</p>
+    <div id="workspace" hidden>
+      <div class="page-heading"><h1>提交打印</h1><span id="availability" class="availability"></span></div>
+      <div id="banner" class="notice" role="status" hidden></div>
+      <div class="grid">
+        <section class="card upload" aria-labelledby="upload-title">
+          <h2 id="upload-title">打印文件</h2>
+          <label id="drop" class="drop" for="file">
+            <span class="drop-icon" aria-hidden="true">↑</span>
+            <strong>点击选择文件</strong>
+            <span id="file-rules" class="muted">PDF、JPG 或 PNG</span>
+            <input type="file" id="file" accept=".pdf,.jpg,.jpeg,.png">
+          </label>
+          <div id="preview" hidden>
+            <div class="filebar">
+              <div><strong id="filename"></strong><small id="page-count"></small></div>
+              <button id="change" type="button" class="link">更换</button>
+            </div>
+            <div class="preview-image"><img id="image" alt="文件首页预览"></div>
+            <div id="preview-pages" class="preview-pages" hidden>
+              <button id="preview-prev" type="button" class="link">上一页</button>
+              <span id="preview-page" aria-live="polite"></span>
+              <button id="preview-next" type="button" class="link">下一页</button>
+            </div>
+            <p id="preview-status" class="error" role="status" hidden></p>
+          </div>
+          <p id="upload-status" class="error" role="status"></p>
+        </section>
+        <section class="card" aria-labelledby="options-title">
+          <h2 id="options-title">打印选项</h2>
+          <form id="print-form">
+            <label for="printer">打印机</label>
+            <select id="printer" required></select>
+            <div class="fields">
+              <div><label for="copies">份数</label><input id="copies" type="number" min="1" max="10" value="1" required></div>
+              <div><label for="pages">页码</label><input id="pages" type="text" placeholder="全部，或 1,3-5" maxlength="256"></div>
+              <div><label for="paper">纸张</label><select id="paper"></select></div>
+              <div><label for="color">颜色</label><select id="color"></select></div>
+              <div><label for="duplex">单双面</label><select id="duplex"></select></div>
+            </div>
+            <button id="submit" class="primary" type="submit" disabled>提交打印</button>
+            <p id="print-status" role="status"></p>
+          </form>
+        </section>
+      </div>
+      <section class="card jobs" aria-labelledby="jobs-title">
+        <div class="section-heading"><h2 id="jobs-title">打印记录</h2><button id="refresh" class="link" type="button">刷新</button></div>
+        <p id="job-message" class="muted" role="status"></p>
+        <ul id="jobs"></ul>
+      </section>
+    </div>
+  </main>
+  <dialog id="settings-dialog">
+    <div class="section-heading"><h2>打印设置</h2><button class="link close" type="button">关闭</button></div>
+    <form id="settings-form">
+      <label class="check"><input id="paused" type="checkbox">暂停接收新任务</label>
+      <label for="max-mb">单文件大小上限（MB）</label>
+      <input id="max-mb" type="number" min="1" max="100" required>
+      <fieldset><legend>开放的打印机</legend><div id="installed"></div></fieldset>
+      <p id="settings-status" class="error" role="status"></p>
+      <button class="primary" id="save-settings" type="submit">保存设置</button>
+    </form>
+  </dialog>
+  <dialog id="share-dialog">
+    <div class="section-heading"><h2>手机访问</h2><button class="link close" type="button">关闭</button></div>
+    <p class="muted">手机连接同一内网后扫码。</p>
+    <select id="address" aria-label="内网地址"></select>
+    <canvas id="qr" aria-label="内网访问二维码" width="185" height="185"></canvas>
+    <p id="share-empty" class="muted" hidden>主机没有可用的内网 IPv4 地址。</p>
+  </dialog>
+</body>
+</html>
