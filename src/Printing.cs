@@ -133,6 +133,16 @@ static class Printing
         return 0;
     }
 
+    public static int MakeDefault(string name)
+    {
+#if TEST
+        return 0;
+#else
+        if (string.IsNullOrWhiteSpace(name) || !IsQueueEligible(name) || !SetDefaultPrinter(name)) return 1;
+        return string.Equals(new PrinterSettings().PrinterName, name, StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+#endif
+    }
+
     public static int Worker(string mode, string root, string id)
     {
         Data.Root = root;
@@ -351,6 +361,7 @@ static class Printing
     [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
     [DllImport("gdi32.dll")] static extern int GetDeviceCaps(IntPtr dc, int index);
     [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool OpenPrinter(string name, out IntPtr printer, IntPtr defaults);
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode)] static extern bool SetDefaultPrinter(string name);
     [DllImport("winspool.drv")] static extern bool ClosePrinter(IntPtr printer);
     [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetPrinter(IntPtr printer, int level, IntPtr buffer, int bytes, out int needed);
     [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool EnumJobs(IntPtr printer, int first, int count, int level, IntPtr buffer, int bytes, out int needed, out int returned);

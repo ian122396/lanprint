@@ -68,6 +68,15 @@ def test(exe, root):
             time.sleep(0.15)
         request(admin, "/api/settings", {"maxMB": 30, "paused": False, "printers": [first, second]})
         assert visible(legacy) == {first, second}
+        default_api = "/api/printers/set-default"
+        request(client(), default_api, {"printer": first}, 401)
+        request(legacy, default_api, {"printer": first}, 403)
+        request(admin, default_api, expected=404)
+        request(admin, default_api, {"printer": ""}, 400)
+        request(admin, default_api, {"printer": "Unavailable Queue"}, 409)
+        for _ in range(2):
+            assert request(admin, default_api, {"printer": second.lower()}) == {"printer": second}
+        assert visible(legacy) == {first, second}
         group_a, group_b = "a" * 32, "b" * 32
         pass_a, pass_b = "sample-account-1", "sample-account-2"
         edit = {

@@ -106,6 +106,14 @@
       <button class="primary" id="save-settings" type="submit">保存设置</button>
       <button class="link" id="manage-access" type="button">用户与权限</button>
     </form>
+    <fieldset>
+      <legend>尝试恢复打印机</legend>
+      <label for="repair-printer">打印机</label>
+      <select id="repair-printer" disabled></select>
+      <small>此操作会更改打印主机当前 Windows 账户的默认打印机。</small>
+      <button class="link" id="repair-button" type="button" disabled>设为 Windows 默认打印机</button>
+      <p id="repair-status" role="status"></p>
+    </fieldset>
   </dialog>
   <dialog id="access-dialog">
     <div class="section-heading"><h2>用户与权限</h2><button class="link close" type="button">关闭</button></div>

@@ -22,6 +22,7 @@ static class App
     static readonly Encoding Utf8 = new UTF8Encoding(false);
     static readonly object Gate = new object();
     static readonly object LogGate = new object();
+    static readonly object DefaultPrinterGate = new object();
     static readonly Semaphore Clients = new Semaphore(24, 24);
     static readonly Semaphore Inspectors = new Semaphore(2, 2);
     static readonly HashSet<string> Busy = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -43,13 +44,14 @@ static class App
         AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
         Console.OutputEncoding = Utf8;
         try {
-            if (args.Length == 2 && args[0] == "--probe-printer") {
+            if (args.Length == 2 && (args[0] == "--probe-printer" || args[0] == "--set-default-printer")) {
                 quiet = true;
                 // Also bound driver calls when the server exits before collecting this worker.
+                var name = Utf8.GetString(Convert.FromBase64String(args[1]));
                 using (var timeout = new Timer(delegate {
                     using (var current = Process.GetCurrentProcess()) current.Kill();
                 }, null, PrinterProbeTimeout, Timeout.Infinite))
-                    return Printing.ProbeQueue(Utf8.GetString(Convert.FromBase64String(args[1])));
+                    return args[0] == "--probe-printer" ? Printing.ProbeQueue(name) : Printing.MakeDefault(name);
             }
             if (args.Length == 3 && (args[0] == "--inspect" || args[0] == "--print" || args[0] == "--find")) {
                 quiet = true;
@@ -332,6 +334,11 @@ static class App
                 if (!session.admin) throw new Problem(403, "需要管理员权限。");
                 if (method == "POST") UpdateSettings(c);
                 else lock (Gate) Send(c, new { paused = config.paused, maxMB = config.maxMB, enabled = config.printers, installed = catalog });
+                return;
+            }
+            if (method == "POST" && path == "/api/printers/set-default") {
+                if (!session.admin) throw new Problem(403, "需要管理员权限。");
+                SetDefaultQueue(c);
                 return;
             }
             var segments = path.Split('/');
@@ -663,6 +670,29 @@ static class App
             config = replacement;
         }
         Send(context, new { ok = true });
+    }
+
+    static void SetDefaultQueue(HttpListenerContext context)
+    {
+        var input = ReadBody<Dictionary<string, string>>(context.Request, 4096);
+        string name;
+        if (input == null || !input.TryGetValue("printer", out name) || string.IsNullOrWhiteSpace(name))
+            throw new Problem(400, "请选择打印机。");
+        var printer = catalog.FirstOrDefault(queue => string.Equals(queue.name, name, StringComparison.OrdinalIgnoreCase));
+        if (printer == null) throw new Problem(409, "当前未发现这台打印机，请重新打开打印设置。");
+        if (!Monitor.TryEnter(DefaultPrinterGate)) throw new Problem(409, "正在设置另一台打印机，请稍后再试。");
+        try {
+            string encoded = Convert.ToBase64String(Utf8.GetBytes(printer.name));
+            var info = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, "--set-default-printer " + encoded) {
+                UseShellExecute = false, CreateNoWindow = true
+            };
+            using (var proc = Process.Start(info)) {
+                if (!WaitForWorker(proc, PrinterProbeTimeout) || proc.ExitCode != 0)
+                    throw new Problem(503, "未能确认 Windows 默认打印机已更新。请检查打印机连接后再试。");
+            }
+            Log("Set Windows default printer: " + printer.name);
+        } finally { Monitor.Exit(DefaultPrinterGate); }
+        Send(context, new { printer = printer.name });
     }
 
     static string[] AccessPrinterNames()

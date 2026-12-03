@@ -256,13 +256,25 @@ function closeDialog(dialog) {
 async function settings() {
     const dialog = el("settings-dialog");
     const list = el("installed");
+    const repair = el("repair-printer");
     clear(list);
+    clear(repair);
+    repair.appendChild(node("option", "选择打印机"));
+    repair.firstChild.value = "";
+    repair.disabled = el("repair-button").disabled = true;
+    el("repair-status").textContent = "";
     el("save-settings").disabled = true;
     el("settings-status").textContent = "正在读取打印机…";
     openDialog(dialog);
     try {
         const config = await api("/api/settings");
         const installed = new Map(config.installed.map(printer => [printer.name, printer]));
+        installed.forEach((_, name) => {
+            const option = node("option", name);
+            option.value = name;
+            repair.appendChild(option);
+        });
+        repair.disabled = !installed.size;
         const names = Array.from(installed.keys()).concat(config.enabled.filter(name => !installed.has(name)));
         if (!names.length) list.appendChild(node("p", "当前运行账户未发现可用的物理打印机。"));
         names.forEach(name => {
@@ -448,6 +460,28 @@ el("print-form").addEventListener("submit", async event => {
             state.sending = false;
             showDraft();
         }
+    }
+});
+el("repair-printer").addEventListener("change", event => {
+    el("repair-button").disabled = !event.target.value;
+    el("repair-status").textContent = "";
+});
+el("repair-button").addEventListener("click", async () => {
+    const select = el("repair-printer");
+    const printer = select.value;
+    const button = el("repair-button");
+    const status = el("repair-status");
+    if (!printer || !window.confirm("将「" + printer + "」设为打印主机的 Windows 默认打印机？")) return;
+    select.disabled = button.disabled = true;
+    status.textContent = "正在更新默认打印机…";
+    try {
+        const result = await api("/api/printers/set-default", { printer });
+        status.textContent = "已将「" + result.printer + "」设为默认打印机。请重试原操作。";
+    } catch (error) {
+        status.textContent = error.message;
+    } finally {
+        select.disabled = select.options.length <= 1;
+        button.disabled = !select.value;
     }
 });
 el("settings-form").addEventListener("submit", async event => {
