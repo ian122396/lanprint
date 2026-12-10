@@ -91,6 +91,7 @@ static class App
                 config = File.Exists(Settings) ? Data.Read<Config>(Settings) :
                     new Config { access = RandomHex(5), admin = RandomHex(10), signingKey = RandomHex(32) };
                 if (config.policy == null) config.policy = new AccessPolicy();
+                if (config.ippPrinters == null) config.ippPrinters = new Dictionary<string, IppPrinter>();
                 if (!File.Exists(Settings)) Data.Write(Settings, config);
                 if (args.Contains("--init")) { ShowInfo(config); return 0; }
                 if (!HttpListener.IsSupported) {
@@ -333,7 +334,8 @@ static class App
             if (path == "/api/settings") {
                 if (!session.admin) throw new Problem(403, "需要管理员权限。");
                 if (method == "POST") UpdateSettings(c);
-                else lock (Gate) Send(c, new { paused = config.paused, maxMB = config.maxMB, enabled = config.printers, installed = catalog });
+                else lock (Gate) Send(c, new { paused = config.paused, maxMB = config.maxMB, enabled = config.printers,
+                    installed = catalog, ippUris = config.ippPrinters.ToDictionary(p => p.Key, p => p.Value.uri) });
                 return;
             }
             if (method == "POST" && path == "/api/printers/set-default") {
@@ -422,6 +424,7 @@ static class App
     {
         return new { id = j.id, name = j.name, printer = j.printer, state = j.state, note = j.note,
             count = j.count, copies = j.copies, pages = j.pages, spoolId = j.spoolId, created = j.created, updated = j.updated,
+            ipp = j.ippUri != null, ippStatus = j.ippStatus, ippStatusUnavailable = j.ippStatusUnavailable,
             office = Office.Supports(j.type), text = j.type == "text", pagePreview = Printing.IsPdf(j.type), canRecall = canRecall };
     }
     static bool CanRecall(Job job, Session session)
@@ -433,7 +436,9 @@ static class App
     static Printer[] Enabled(Session session)
     {
         if (!Active(session)) return new Printer[0];
-        var visible = catalog.Where(printer => config.printers.Contains(printer.name, StringComparer.OrdinalIgnoreCase));
+        var direct = config.ippPrinters.Values.Select(p => p.capabilities);
+        var visible = catalog.Where(printer => !config.ippPrinters.ContainsKey(printer.name)).Concat(direct)
+            .Where(printer => config.printers.Contains(printer.name, StringComparer.OrdinalIgnoreCase));
         if (session.stamp == null) return visible.ToArray();
         var allowed = config.policy.AllowedPrinters(config.policy.Find(session.owner));
         return visible.Where(printer => allowed.Contains(printer.name)).ToArray();
@@ -624,10 +629,18 @@ static class App
                 if (options.duplex != "default" && (!printer.duplex || !new[] { "one", "long", "short" }.Contains(options.duplex)))
                     throw new Problem(400, "所选单双面模式不可用。");
                 int[] pages = Pages(options.pages, job.count);
+                if (printer.ippDirect && !Printing.IsPdf(job.type)) throw new Problem(400, "这台打印机使用 IPP 直连，请上传 PDF 或可转换为 PDF 的文件。");
+                if (printer.ippDirect && pages.Length != job.count && !printer.pageRanges)
+                    throw new Problem(400, "这台打印机的 IPP 接口不支持指定页码，请打印整份文件。");
                 if (pages.Length * options.copies > 500) throw new Problem(400, "每个任务最多打印 500 面，请减少页码或份数。");
                 if (store.All().Count(j => j.state == "queued" || j.state == "sending") >= 50)
                     throw new Problem(429, "打印队列已满，请稍后再试。");
                 job.printer = printer.name;
+                if (printer.ippDirect) {
+                    var binding = config.ippPrinters[printer.name];
+                    job.ippUri = binding.uri;
+                    job.ippUuid = binding.uuid;
+                }
                 job.paper = options.paper;
                 job.color = options.color;
                 job.duplex = options.duplex;
@@ -658,14 +671,36 @@ static class App
     }
     static void UpdateSettings(HttpListenerContext context)
     {
-        var update = ReadBody<Config>(context.Request, 16384);
+        var update = ReadBody<SettingsUpdate>(context.Request, 16384);
         if (update == null || update.printers == null || update.maxMB < 1 || update.maxMB > 100)
             throw new Problem(400, "上传上限须在 1 至 100 MB 之间。");
+        Config previous;
+        lock (Gate) previous = config;
+        var valid = catalog.Select(p => p.name).Concat(previous.printers).Concat(previous.ippPrinters.Keys).ToArray();
+        if (update.printers.Any(name => !valid.Contains(name))) throw new Problem(400, "选中的打印机已不可用。");
+        var bindings = previous.ippPrinters;
+        if (update.ippUris != null) {
+            bindings = new Dictionary<string, IppPrinter>();
+            foreach (var pair in update.ippUris) {
+                if (!valid.Contains(pair.Key)) throw new Problem(400, "所选 IPP 打印机已不可用。");
+                var uri = Ipp.Address(pair.Value);
+                IppPrinter existing;
+                if (previous.ippPrinters.TryGetValue(pair.Key, out existing) && existing.uri == uri.AbsoluteUri) {
+                    bindings.Add(pair.Key, existing);
+                    continue;
+                }
+                try { bindings.Add(pair.Key, Ipp.Discover(uri, pair.Key)); }
+                catch (Problem) { throw; }
+                catch (Exception e) {
+                    Log("IPP capability query for " + pair.Key + ": " + e.Message);
+                    throw new Problem(503, "无法读取「" + pair.Key + "」的 IPP 能力，请检查地址、网络和证书。");
+                }
+            }
+        }
         lock (Gate) {
-            var valid = catalog.Select(p => p.name).Concat(config.printers).ToArray();
-            if (update.printers.Any(name => !valid.Contains(name))) throw new Problem(400, "选中的打印机已不可用。");
+            if (!object.ReferenceEquals(previous, config)) throw new Problem(409, "设置已更新，请重新打开打印设置。");
             var replacement = new Config { paused = update.paused, maxMB = update.maxMB, printers = update.printers.Distinct().ToArray(),
-                access = config.access, admin = config.admin, signingKey = config.signingKey, policy = config.policy };
+                access = config.access, admin = config.admin, signingKey = config.signingKey, policy = config.policy, ippPrinters = bindings };
             Data.Write(Settings, replacement);
             config = replacement;
         }
@@ -698,6 +733,7 @@ static class App
     static string[] AccessPrinterNames()
     {
         return catalog.Select(p => p.name).Concat(config.printers)
+            .Concat(config.ippPrinters.Keys)
             .Concat(config.policy.groups.SelectMany(group => group.printers))
             .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
@@ -715,7 +751,7 @@ static class App
         lock (Gate) {
             if (!object.ReferenceEquals(previous, config.policy)) throw new Problem(409, "设置已更新，请重新打开用户与权限。");
             var replacement = new Config { paused = config.paused, maxMB = config.maxMB, printers = config.printers,
-                access = config.access, admin = config.admin, signingKey = config.signingKey, policy = policy };
+                access = config.access, admin = config.admin, signingKey = config.signingKey, policy = policy, ippPrinters = config.ippPrinters };
             Data.Write(Settings, replacement);
             config = replacement;
             Send(context, policy.ForAdmin(AccessPrinterNames()));
@@ -820,6 +856,18 @@ static class App
                         var selected = job;
                         StartThread(delegate { Dispatch(selected, interrupted); });
                     }
+                    foreach (var job in all) {
+                        if (Busy.Count >= 4) break;
+                        if (job.state != "submitted" || job.ippStatus == null || job.ippStatus.state >= 7 ||
+                            Data.Now - job.updated >= HistoryFileLifetime || Data.Now - job.ippChecked < 8 ||
+                            !Busy.Add(job.printer)) continue;
+                        var selected = job;
+                        StartThread(delegate {
+                            try { PollIpp(selected); }
+                            catch (Exception e) { Log(e.ToString()); }
+                            finally { lock (Gate) Busy.Remove(selected.printer); }
+                        });
+                    }
                 }
             } catch (Exception e) { Log(e.ToString()); }
             Thread.Sleep(700);
@@ -828,6 +876,10 @@ static class App
     static void Dispatch(Job job, bool interrupted)
     {
         try {
+            if (job.ippUri != null) {
+                DispatchIpp(job, interrupted);
+                return;
+            }
             Result result;
             if (interrupted) result = ReadResult(job, ".result");
             else result = RunWorker("--print", job, 5 * 60000);
@@ -846,8 +898,52 @@ static class App
             }
         } catch (Exception e) {
             Log(e.ToString());
-            lock (Gate) State(job, "uncertain", "处理被中断，请核对 Windows 打印队列。");
+            lock (Gate) State(job, "uncertain", job.ippUri == null ? "处理被中断，请核对 Windows 打印队列。" :
+                "无法确认 IPP 打印机是否收到任务。请先核对设备任务和实际出纸。");
         } finally { lock (Gate) Busy.Remove(job.printer); }
+    }
+
+    static void DispatchIpp(Job job, bool interrupted)
+    {
+        if (interrupted) {
+            lock (Gate) State(job, "uncertain", "IPP 提交期间服务中断。请先核对设备任务和实际出纸。");
+            return;
+        }
+        Uri target;
+        try {
+            target = Ipp.Address(job.ippUri);
+            Ipp.VerifyDevice(target, job.ippUuid);
+        } catch (Exception e) {
+            Log("IPP preflight for " + job.id + ": " + e.Message);
+            lock (Gate) State(job, "failed", "发送前无法核对 IPP 打印机，请检查连接和设备地址。");
+            return;
+        }
+        try {
+            using (var document = File.OpenRead(Printing.DocumentPath(job))) {
+                var status = Ipp.Submit(target, job, document);
+                lock (Gate) {
+                    job.ippStatus = status;
+                    State(job, "submitted", null);
+                }
+            }
+        } catch (IppRejection e) {
+            lock (Gate) State(job, "failed", "打印机拒绝了 IPP 提交（" + e.Message + "）。");
+        }
+    }
+
+    static void PollIpp(Job job)
+    {
+        try {
+            job.ippStatus = Ipp.Poll(Ipp.Address(job.ippUri), job);
+            job.ippStatusUnavailable = false;
+        } catch (Exception e) {
+            if (!job.ippStatusUnavailable) Log("IPP status for " + job.id + ": " + e.Message);
+            job.ippStatusUnavailable = true;
+        }
+        lock (Gate) {
+            job.ippChecked = Data.Now;
+            store.Save(job);
+        }
     }
 
     static Result RunWorker(string mode, Job job, int timeout)

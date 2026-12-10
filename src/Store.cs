@@ -45,8 +45,16 @@ sealed class Config
     public string signingKey;
     public bool paused;
     public string[] printers = new string[0];
+    public Dictionary<string, IppPrinter> ippPrinters = new Dictionary<string, IppPrinter>();
     public AccessPolicy policy = new AccessPolicy();
     public int maxMB = 30;
+}
+sealed class SettingsUpdate
+{
+    public bool paused;
+    public string[] printers;
+    public int maxMB;
+    public Dictionary<string, string> ippUris;
 }
 sealed class Job
 {
@@ -64,6 +72,11 @@ sealed class Job
     public int copies;
     public int[] pages;
     public int spoolId;
+    public string ippUri;
+    public string ippUuid;
+    public IppStatus ippStatus;
+    public long ippChecked;
+    public bool ippStatusUnavailable;
     public long created;
     public long updated;
 }
@@ -73,6 +86,8 @@ sealed class Printer
     public bool capabilitiesKnown;
     public bool duplex;
     public bool color;
+    public bool ippDirect;
+    public bool pageRanges;
     public string[] sizes = new string[0];
 }
 sealed class Options

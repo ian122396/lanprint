@@ -5,6 +5,16 @@ const captions = {
     queued: "排队中", sending: "正在提交", submitted: "已交给 Windows 队列",
     failed: "提交失败", cancelled: "已取消", uncertain: "待核对"
 };
+const ippStates = {3: "设备排队中", 4: "设备暂挂", 5: "设备处理中", 6: "设备已暂停",
+    7: "设备已取消", 8: "设备已终止", 9: "设备报告完成"};
+const ippReasons = {
+    "media-empty": "纸盒缺纸", "media-needed": "需要指定纸张", "media-jam": "卡纸",
+    "door-open": "机盖打开", "paused": "设备暂停", "printer-stopped": "打印机已暂停",
+    "completed-with-errors": "完成时有错误", "completed-with-warnings": "完成时有警告"
+};
+function reasonText(reasons) {
+    return Array.from(new Set(reasons.map(reason => ippReasons[reason.replace(/-(error|warning|report)$/, "")] || reason))).join("、");
+}
 const state = { config: null, draft: null, previewPage: 1, textMode: false, loadingFile: false, sending: false, unlock: 0, jobRequest: 0 };
 let accessDraft = null;
 
@@ -67,7 +77,12 @@ function adjust() {
     fill(el("color"), [standard].concat(printer && printer.color ? [["mono", "黑白"], ["color", "彩色"]] : []));
     fill(el("duplex"), [standard].concat(printer && printer.duplex ?
         [["one", "单面"], ["long", "双面 · 长边"], ["short", "双面 · 短边"]] : []));
-    el("submit").disabled = !state.draft || !printer || state.config.paused || state.sending || state.loadingFile;
+    const ippPdfRequired = printer && printer.ippDirect && state.draft && !state.draft.pagePreview;
+    const allPagesOnly = printer && printer.ippDirect && !printer.pageRanges;
+    el("pages").disabled = Boolean(allPagesOnly);
+    el("ipp-print-note").textContent = ippPdfRequired ? "IPP 直连需要 PDF、Office 文件或粘贴文本。" :
+        allPagesOnly ? "这台 IPP 打印机仅支持整份打印。" : "";
+    el("submit").disabled = !state.draft || !printer || ippPdfRequired || state.config.paused || state.sending || state.loadingFile;
     el("prepare-text").disabled = state.config.paused || state.loadingFile;
     el("file-mode").disabled = el("text-mode").disabled = state.loadingFile;
 }
@@ -82,7 +97,7 @@ function updateWorkspace() {
     el("banner").textContent = banner;
     el("banner").hidden = !banner;
     fill(el("printer"), config.printers.length ? config.printers.map(p => [p.name,
-        p.name + (p.capabilitiesKnown === false ? "（联机待确认）" : "")]) : [["", "暂无可用打印机"]]);
+        p.name + (p.ippDirect ? "（IPP 直连）" : p.capabilitiesKnown === false ? "（联机待确认）" : "")]) : [["", "暂无可用打印机"]]);
     el("file-rules").textContent = (config.office ? "PDF、JPG、PNG、DOCX、PPTX、XLSX" : "PDF、JPG、PNG") +
         " · 单文件 " + config.maxMB + " MB";
     el("file").accept = ".pdf,.jpg,.jpeg,.png" + (config.office ? ",.docx,.pptx,.xlsx" : "");
@@ -214,10 +229,21 @@ async function loadJobs() {
             info.appendChild(node("strong", job.name));
             info.appendChild(node("div", [job.printer, job.copies + " 份", "第 " + rangeLabel(job.pages) + " 页", when].join(" · "), "job-detail"));
             if (job.spoolId) info.appendChild(node("div", "Windows 任务号 " + job.spoolId, "job-detail"));
+            if (job.ippStatus) {
+                const status = job.ippStatus;
+                info.appendChild(node("div", "IPP 任务号 " + status.id, "job-detail"));
+                if (status.jobReasons && status.jobReasons.length)
+                    info.appendChild(node("div", "任务报告 " + reasonText(status.jobReasons), "job-detail"));
+                if (status.printerReasons && status.printerReasons.length)
+                    info.appendChild(node("div", "打印机报告 " + reasonText(status.printerReasons), "job-detail"));
+                if (job.ippStatusUnavailable) info.appendChild(node("div", "设备状态暂时无法更新", "job-detail"));
+            }
             if (job.note) info.appendChild(node("div", job.note, "job-detail"));
             li.appendChild(info);
             const action = node("div", null, "job-status");
-            action.appendChild(node("span", captions[job.state] || job.state, "pill " + job.state));
+            const caption = job.ippStatus ? ippStates[job.ippStatus.state] || "设备已接单" :
+                job.ipp && job.state === "sending" ? "正在提交到设备" : captions[job.state] || job.state;
+            action.appendChild(node("span", caption, "pill " + job.state));
             if (job.state === "queued") {
                 const button = node("button", "取消", "link");
                 button.type = "button";
@@ -232,7 +258,11 @@ async function loadJobs() {
                 const button = node("button", "再次打印", "link");
                 button.type = "button";
                 button.disabled = state.config.paused;
-                button.addEventListener("click", () => recallJob(job.id));
+                button.addEventListener("click", () => {
+                    if (job.ipp && (job.state === "uncertain" || (job.ippStatus && job.ippStatus.state < 7)) &&
+                        !window.confirm("设备可能仍会打印原任务。已核对设备任务和实际出纸，继续创建新草稿？")) return;
+                    recallJob(job.id);
+                });
                 action.appendChild(node("br"));
                 action.appendChild(button);
             }
@@ -275,8 +305,8 @@ async function settings() {
             repair.appendChild(option);
         });
         repair.disabled = !installed.size;
-        const names = Array.from(installed.keys()).concat(config.enabled.filter(name => !installed.has(name)));
-        if (!names.length) list.appendChild(node("p", "当前运行账户未发现可用的物理打印机。"));
+        const names = new Set(Array.from(installed.keys()).concat(config.enabled, Object.keys(config.ippUris)));
+        if (!names.size) list.appendChild(node("p", "当前运行账户未发现可用的物理打印机。"));
         names.forEach(name => {
             const label = node("label", null, "check");
             const box = node("input");
@@ -288,6 +318,15 @@ async function settings() {
             const status = !printer ? "（当前未发现）" : printer.capabilitiesKnown === false ? "（联机待确认）" : "";
             label.appendChild(node("span", name + status));
             list.appendChild(label);
+            const addressLabel = node("label", "IPP 直连地址（留空使用 Windows 队列）");
+            const address = node("input");
+            address.type = "text";
+            address.maxLength = 512;
+            address.setAttribute("aria-label", name + " IPP 直连地址");
+            address.value = Object.prototype.hasOwnProperty.call(config.ippUris, name) ? config.ippUris[name] : "";
+            address.dataset.ippPrinter = name;
+            addressLabel.appendChild(address);
+            list.appendChild(addressLabel);
         });
         el("paused").checked = config.paused;
         el("max-mb").value = config.maxMB;
@@ -447,6 +486,7 @@ el("print-form").addEventListener("submit", async event => {
     try {
         const options = {};
         ["printer", "pages", "paper", "color", "duplex"].forEach(key => { options[key] = el(key).value; });
+        if (el("pages").disabled) options.pages = "";
         options.copies = Number(el("copies").value);
         const job = await api("/api/submit/" + id, options);
         if (state.unlock !== epoch) return;
@@ -489,10 +529,15 @@ el("settings-form").addEventListener("submit", async event => {
     const button = el("save-settings");
     button.disabled = true;
     try {
+        const ippUris = Object.create(null);
+        el("installed").querySelectorAll("[data-ipp-printer]").forEach(input => {
+            if (input.value.trim()) ippUris[input.dataset.ippPrinter] = input.value.trim();
+        });
         await api("/api/settings", {
             paused: el("paused").checked,
             maxMB: Number(el("max-mb").value),
-            printers: Array.from(el("installed").querySelectorAll(":checked"), box => box.value)
+            printers: Array.from(el("installed").querySelectorAll(":checked"), box => box.value),
+            ippUris
         });
         state.config = await api("/api/bootstrap");
         updateWorkspace();

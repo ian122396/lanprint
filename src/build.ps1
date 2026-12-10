@@ -10,7 +10,7 @@ $winmd = Get-ChildItem $kitRoot -Directory | Where-Object { $_.Name -match '^10\
 if (-not $winmd -or -not $runtime) { throw 'Install the Windows 10/11 SDK and .NET Framework 4.x on the build computer.' }
 $output = Join-Path (Resolve-Path $OutDir) 'LanPrint.exe'
 $references = @('System.Web.Extensions.dll','System.Drawing.dll','System.IO.Compression.dll',"$fx\System.Runtime.WindowsRuntime.dll","$fx\System.Runtime.InteropServices.WindowsRuntime.dll",$runtime.FullName,$winmd) | ForEach-Object { "/reference:$_" }
-$files = 'App.cs','Store.cs','Printing.cs','Office.cs','Access.cs','TextPrinting.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$files = 'App.cs','Store.cs','Printing.cs','Ipp.cs','Office.cs','Access.cs','TextPrinting.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $assets = 'index.html','app.css','app.js','qr.js' | ForEach-Object { "/resource:$(Join-Path $PSScriptRoot $_),$_" }
 $flags = @()
 if ($Test) { $flags += '/define:TEST' }
