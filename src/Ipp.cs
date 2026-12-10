@@ -213,6 +213,8 @@ static class Ipp
         request.AllowWriteStreamBuffering = false;
         request.KeepAlive = false;
         request.Proxy = null;
+        // Some printer firmware rejects Expect: 100-continue before reading the IPP request.
+        request.ServicePoint.Expect100Continue = false;
         request.Timeout = document == null ? 3500 : 20000;
         request.ReadWriteTimeout = request.Timeout;
         request.ContentLength = header.Length + (document == null ? 0 : document.Length);

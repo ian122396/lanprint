@@ -45,8 +45,15 @@ def attributes(data):
 
 
 class Printer(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, *args):
         pass
+
+    def handle_expect_100(self):
+        self.server.unexpected_headers += 1
+        self.send_error(417)
+        return False
 
     def do_POST(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
@@ -201,6 +208,7 @@ def test(exe, root, printer):
         request(regular, "/api/submit/" + control, options)
         until(lambda: job(control).get("spoolId") == 812)
         assert len(printer.prints) == 3
+        assert printer.unexpected_headers == 0
         print("PASS: IPP PDF, device job state and paper reasons, permission, response loss and no fallback")
     finally:
         if process.poll() is None:
@@ -212,6 +220,7 @@ if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", 631), Printer) as printer, tempfile.TemporaryDirectory() as root:
         printer.prints, printer.polls, printer.finished, printer.lose_reply = [], 0, False, False
         printer.hold_reply = False
+        printer.unexpected_headers = 0
         printer.received, printer.release_reply = threading.Event(), threading.Event()
         threading.Thread(target=printer.serve_forever, daemon=True).start()
         try:
