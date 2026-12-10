@@ -50,6 +50,9 @@ class Printer(BaseHTTPRequestHandler):
 
     def do_POST(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path != "/ipp":
+            self.send_error(404)
+            return
         operation = struct.unpack_from("!H", data, 2)[0]
         args, document = attributes(data)
         reply = b"\x01\x01\x00\x00" + data[4:8]
@@ -141,11 +144,17 @@ def test(exe, root, printer):
         request(admin, "/api/login", {"code": config["admin"]})
         request(regular, "/api/login", {"code": config["access"]})
         queue = "Test Queue"
-        uri = f"ipp://127.0.0.1:{printer.server_port}/ipp/print"
+        uri = f"ipp://127.0.0.1:{printer.server_port}/ipp"
         until(lambda: request(admin, "/api/settings")["installed"])
         settings = {"printers": [queue], "maxMB": 30, "paused": False, "ippUris": {queue: uri}}
         request(regular, "/api/settings", settings, 403)
         request(admin, "/api/settings", settings)
+        raw_ip = "127.0.0.1"
+        settings["ippUris"][queue] = raw_ip
+        request(admin, "/api/settings", settings)
+        detected = request(admin, "/api/settings")
+        assert detected["ippUris"][queue] == raw_ip and detected["ippResolved"][queue] == uri
+        assert len(printer.prints) == 0
         assert request(regular, "/api/bootstrap")["printers"][0]["ippDirect"]
 
         options = {"printer": queue, "copies": 1, "paper": "default", "duplex": "default", "color": "default"}
@@ -200,7 +209,7 @@ def test(exe, root, printer):
 
 
 if __name__ == "__main__":
-    with ThreadingHTTPServer(("127.0.0.1", 0), Printer) as printer, tempfile.TemporaryDirectory() as root:
+    with ThreadingHTTPServer(("127.0.0.1", 631), Printer) as printer, tempfile.TemporaryDirectory() as root:
         printer.prints, printer.polls, printer.finished, printer.lose_reply = [], 0, False, False
         printer.hold_reply = False
         printer.received, printer.release_reply = threading.Event(), threading.Event()

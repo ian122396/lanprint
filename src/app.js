@@ -318,15 +318,18 @@ async function settings() {
             const status = !printer ? "（当前未发现）" : printer.capabilitiesKnown === false ? "（联机待确认）" : "";
             label.appendChild(node("span", name + status));
             list.appendChild(label);
-            const addressLabel = node("label", "IPP 直连地址（留空使用 Windows 队列）");
+            const addressLabel = node("label", "IPP 直连（填打印机 IP，留空使用 Windows 队列）");
             const address = node("input");
             address.type = "text";
             address.maxLength = 512;
-            address.setAttribute("aria-label", name + " IPP 直连地址");
+            address.placeholder = "打印机 IP 或完整 IPP/IPPS 地址";
+            address.setAttribute("aria-label", name + " 的打印机 IP 或 IPP 地址");
             address.value = Object.prototype.hasOwnProperty.call(config.ippUris, name) ? config.ippUris[name] : "";
             address.dataset.ippPrinter = name;
             addressLabel.appendChild(address);
             list.appendChild(addressLabel);
+            if (Object.prototype.hasOwnProperty.call(config.ippResolved, name) && config.ippResolved[name] !== address.value)
+                list.appendChild(node("small", "已检测到 " + config.ippResolved[name]));
         });
         el("paused").checked = config.paused;
         el("max-mb").value = config.maxMB;
@@ -528,6 +531,7 @@ el("settings-form").addEventListener("submit", async event => {
     event.preventDefault();
     const button = el("save-settings");
     button.disabled = true;
+    el("settings-status").textContent = "正在保存并检测 IPP 地址…";
     try {
         const ippUris = Object.create(null);
         el("installed").querySelectorAll("[data-ipp-printer]").forEach(input => {

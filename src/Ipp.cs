@@ -8,6 +8,7 @@ using System.Threading;
 
 sealed class IppPrinter
 {
+    public string input;
     public string uri;
     public string uuid;
     public Printer capabilities;
@@ -42,7 +43,7 @@ static class Ipp
             address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork ||
             uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
             uri.AbsolutePath == "/" || uri.Port == 0)
-            throw new Problem(400, "请输入 IPP 或 IPPS 地址，包含打印机的内网 IPv4 和路径。");
+            throw new Problem(400, "请输入打印机的内网 IPv4，或包含内网 IPv4 和路径的 IPP/IPPS 地址。");
         var ip = address.GetAddressBytes();
         if (ip[0] == 10 || (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) || (ip[0] == 192 && ip[1] == 168))
             return uri;
@@ -72,6 +73,40 @@ static class Ipp
                 sizes = Papers.Where(p => result.Strings("media-supported").Contains(p.Value)).Select(p => p.Key).ToArray()
             }
         };
+    }
+
+    public static IppPrinter Configure(string input, string name)
+    {
+        IPAddress address;
+        if (!IPAddress.TryParse(input, out address) || address.ToString() != input ||
+            address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) {
+            var configured = Discover(Address(input), name);
+            configured.input = input;
+            return configured;
+        }
+
+        string[] candidates = {
+            "ipps://" + input + ":631/ipp/print", "ipps://" + input + ":443/ipp/print",
+            "ipps://" + input + ":631/ipp", "ipps://" + input + ":443/ipp",
+            "ipp://" + input + ":631/ipp/print", "ipp://" + input + ":631/ipp"
+        };
+        Problem capabilitiesError = null;
+        foreach (string candidate in candidates) {
+            var uri = Address(candidate);
+            try {
+                var configured = Discover(uri, name);
+                configured.input = input;
+                return configured;
+            } catch (Problem e) {
+                capabilitiesError = e;
+            } catch (WebException) {
+                // Try another endpoint when connectivity or certificate validation fails.
+            } catch (IOException) {
+                // A server can respond at the guessed path without offering a usable IPP endpoint.
+            }
+        }
+        if (capabilitiesError != null) throw capabilitiesError;
+        throw new Problem(503, "未在「" + name + "」的 IP 上发现可用的 IPP 服务，请检查网络，或填写完整 IPP 地址。");
     }
 
     public static void VerifyDevice(Uri uri, string expectedUuid)

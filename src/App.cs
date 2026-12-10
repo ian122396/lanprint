@@ -335,7 +335,8 @@ static class App
                 if (!session.admin) throw new Problem(403, "需要管理员权限。");
                 if (method == "POST") UpdateSettings(c);
                 else lock (Gate) Send(c, new { paused = config.paused, maxMB = config.maxMB, enabled = config.printers,
-                    installed = catalog, ippUris = config.ippPrinters.ToDictionary(p => p.Key, p => p.Value.uri) });
+                    installed = catalog, ippUris = config.ippPrinters.ToDictionary(p => p.Key, p => p.Value.input ?? p.Value.uri),
+                    ippResolved = config.ippPrinters.ToDictionary(p => p.Key, p => p.Value.uri) });
                 return;
             }
             if (method == "POST" && path == "/api/printers/set-default") {
@@ -683,13 +684,13 @@ static class App
             bindings = new Dictionary<string, IppPrinter>();
             foreach (var pair in update.ippUris) {
                 if (!valid.Contains(pair.Key)) throw new Problem(400, "所选 IPP 打印机已不可用。");
-                var uri = Ipp.Address(pair.Value);
+                var input = (pair.Value ?? "").Trim();
                 IppPrinter existing;
-                if (previous.ippPrinters.TryGetValue(pair.Key, out existing) && existing.uri == uri.AbsoluteUri) {
+                if (previous.ippPrinters.TryGetValue(pair.Key, out existing) && (existing.input ?? existing.uri) == input) {
                     bindings.Add(pair.Key, existing);
                     continue;
                 }
-                try { bindings.Add(pair.Key, Ipp.Discover(uri, pair.Key)); }
+                try { bindings.Add(pair.Key, Ipp.Configure(input, pair.Key)); }
                 catch (Problem) { throw; }
                 catch (Exception e) {
                     Log("IPP capability query for " + pair.Key + ": " + e.Message);
