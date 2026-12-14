@@ -165,15 +165,18 @@ def test(exe, root, printer):
         assert request(regular, "/api/bootstrap")["printers"][0]["ippDirect"]
 
         options = {"printer": queue, "copies": 1, "paper": "default", "duplex": "default", "color": "default"}
-        first = create_job()
+        first = request(regular, "/api/text", {"text": "Line of text\n" * 150})["id"]
         for _ in range(3):
-            request(regular, "/api/submit/" + first, options)
+            request(regular, "/api/submit/" + first, {**options, "copies": 2})
         until(lambda: (job(first).get("ippStatus") or {}).get("printerReasons"))
         item = job(first)
         assert item["ippStatus"]["state"] == 6 and item["ippStatus"]["id"] == 81
         assert "media-empty-error" in item["ippStatus"]["printerReasons"]
         assert item["spoolId"] == 0 and len(printer.prints) == 1
         args, pdf = printer.prints[0]
+        assert item["count"] > 1 and args["copies"] == [struct.pack("!i", 2)]
+        assert args["multiple-document-handling"] == [b"separate-documents-collated-copies"]
+        assert args["ipp-attribute-fidelity"] == [b"\x01"]
         assert args["document-format"] == [b"application/pdf"] and pdf.startswith(b"%PDF-")
 
         printer.finished = True
@@ -183,6 +186,8 @@ def test(exe, root, printer):
         request(regular, "/api/submit/" + second, options)
         until(lambda: job(second).get("state") == "uncertain")
         assert len(printer.prints) == 2 and job(second)["spoolId"] == 0
+
+        assert "multiple-document-handling" not in printer.prints[1][0]
 
         # Interrupt the service after the printer receives the file but before the reply.
         printer.hold_reply = True

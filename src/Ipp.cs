@@ -124,6 +124,8 @@ static class Ipp
             message.Write(Boolean, "ipp-attribute-fidelity", new byte[] { 1 });
             message.Group(2);
             message.Write(Integer, "copies", NumberBytes(job.copies));
+            if (job.copies > 1 && job.pages.Length > 1)
+                message.Text(Keyword, "multiple-document-handling", "separate-documents-collated-copies");
             if (job.paper != "default") message.Text(Keyword, "media", Papers[job.paper]);
             if (job.color != "default") message.Text(Keyword, "print-color-mode", job.color == "mono" ? "monochrome" : "color");
             if (job.duplex != "default")
