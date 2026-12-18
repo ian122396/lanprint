@@ -1,5 +1,8 @@
 """Exercise IPP without sending documents to a physical printer."""
 import http.cookiejar
+from io import BytesIO
+from PIL import Image
+from pypdf import PdfReader
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -181,13 +184,44 @@ def test(exe, root, printer):
 
         printer.finished = True
         until(lambda: (job(first).get("ippStatus") or {}).get("state") == 9)
+        for ext in ("png", "jpg", "jpeg"):
+            data = BytesIO()
+            if ext == "png":
+                photo = Image.new("RGBA", (120, 60), (0, 0, 0, 0))
+                photo.paste("red", (40, 10, 80, 50))
+                photo.save(data, "PNG")
+            else:
+                orientation = Image.Exif()
+                orientation[274] = 6
+                Image.new("RGB", (120, 60), "red").save(data, "JPEG", exif=orientation)
+            headers = {"X-LanPrint": "1", "X-File-Name": "photo." + ext, "Content-Type": "application/octet-stream"}
+            with regular.open(urllib.request.Request(url + "/api/uploads", data.getvalue(), headers)) as response:
+                photo_id = json.load(response)["id"]
+            before = len(printer.prints)
+            request(regular, "/api/submit/" + photo_id, options)
+            until(lambda: job(photo_id).get("state") == "submitted")
+            assert len(printer.prints) == before + 1 and job(photo_id)["spoolId"] == 0
+            args, pdf = printer.prints[-1]
+            assert args["document-format"] == [b"application/pdf"]
+            pages = PdfReader(BytesIO(pdf), strict=True).pages
+            assert len(pages) == 1
+            page = pages[0]
+            assert (page.mediabox.width > page.mediabox.height) == (ext == "png")
+            image = page.images[0].image
+            assert image.size == ((120, 60) if ext == "png" else (60, 120))
+            if ext == "png":
+                assert min(image.getpixel((5, 5))) > 240 and image.getpixel((60, 30))[1] < 20
+            recalled = request(regular, "/api/recall/" + photo_id, {})
+            assert recalled["count"] == 1 and not recalled["pagePreview"]
+            assert not (root / "files" / (photo_id + ".photo.pdf")).exists()
+        photo_count = 3
         printer.lose_reply = True
         second = create_job()
         request(regular, "/api/submit/" + second, options)
         until(lambda: job(second).get("state") == "uncertain")
-        assert len(printer.prints) == 2 and job(second)["spoolId"] == 0
+        assert len(printer.prints) == 2 + photo_count and job(second)["spoolId"] == 0
 
-        assert "multiple-document-handling" not in printer.prints[1][0]
+        assert "multiple-document-handling" not in printer.prints[-1][0]
 
         # Interrupt the service after the printer receives the file but before the reply.
         printer.hold_reply = True
@@ -212,9 +246,9 @@ def test(exe, root, printer):
         control = create_job()
         request(regular, "/api/submit/" + control, options)
         until(lambda: job(control).get("spoolId") == 812)
-        assert len(printer.prints) == 3
+        assert len(printer.prints) == 3 + photo_count
         assert printer.unexpected_headers == 0
-        print("PASS: IPP PDF, device job state and paper reasons, permission, response loss and no fallback")
+        print("PASS: IPP PDF, photos and recall, device job state and paper reasons, permission, response loss and no fallback")
     finally:
         if process.poll() is None:
             process.terminate()

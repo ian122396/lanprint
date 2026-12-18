@@ -53,7 +53,7 @@ static class App
                 }, null, PrinterProbeTimeout, Timeout.Infinite))
                     return args[0] == "--probe-printer" ? Printing.ProbeQueue(name) : Printing.MakeDefault(name);
             }
-            if (args.Length == 3 && (args[0] == "--inspect" || args[0] == "--print" || args[0] == "--find")) {
+            if (args.Length == 3 && (args[0] == "--photo-pdf" || args[0] == "--inspect" || args[0] == "--print" || args[0] == "--find")) {
                 quiet = true;
                 Data.Root = Path.GetFullPath(args[1]);
                 if (!Id(args[2])) return 2;
@@ -630,7 +630,6 @@ static class App
                 if (options.duplex != "default" && (!printer.duplex || !new[] { "one", "long", "short" }.Contains(options.duplex)))
                     throw new Problem(400, "所选单双面模式不可用。");
                 int[] pages = Pages(options.pages, job.count);
-                if (printer.ippDirect && !Printing.IsPdf(job.type)) throw new Problem(400, "这台打印机使用 IPP 直连，请上传 PDF 或可转换为 PDF 的文件。");
                 if (printer.ippDirect && pages.Length != job.count && !printer.pageRanges)
                     throw new Problem(400, "这台打印机的 IPP 接口不支持指定页码，请打印整份文件。");
                 if (pages.Length * options.copies > 500) throw new Problem(400, "每个任务最多打印 500 面，请减少页码或份数。");
@@ -919,8 +918,20 @@ static class App
             lock (Gate) State(job, "failed", "发送前无法核对 IPP 打印机，请检查连接和设备地址。");
             return;
         }
+        bool photo = !Printing.IsPdf(job.type);
+        string path = photo ? Data.FileOf(job.id, ".photo.pdf") : Printing.DocumentPath(job);
         try {
-            using (var document = File.OpenRead(Printing.DocumentPath(job))) {
+            FileStream input;
+            try {
+                if (photo && RunWorker("--photo-pdf", job, 35000).stage != "done")
+                    throw new IOException("Photo conversion failed or timed out");
+                input = File.OpenRead(path);
+            } catch (Exception e) {
+                Log("IPP preparation for " + job.id + ": " + e.Message);
+                lock (Gate) State(job, "failed", photo ? "照片转 PDF 失败，未发送到打印机。" : "无法读取 PDF，未发送到打印机。");
+                return;
+            }
+            using (var document = input) {
                 var status = Ipp.Submit(target, job, document);
                 lock (Gate) {
                     job.ippStatus = status;
@@ -929,6 +940,8 @@ static class App
             }
         } catch (IppRejection e) {
             lock (Gate) State(job, "failed", "打印机拒绝了 IPP 提交（" + e.Message + "）。");
+        } finally {
+            if (photo) Data.Delete(path);
         }
     }
 

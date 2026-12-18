@@ -2,3 +2,4 @@ openpyxl
 pypdf
 python-docx
 python-pptx
+Pillow>=9.1

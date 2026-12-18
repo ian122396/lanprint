@@ -90,6 +90,39 @@ static class TextPrinting
     static void WritePdf(Stream output, List<string> lines, Font font, StringFormat format)
     {
         int pages = (lines.Count + LinesPerPage - 1) / LinesPerPage;
+        ImagePdf.WritePages(output, pages, 595.276, 841.890, Width, Height, 0,
+            i => RenderPage(lines, i * LinesPerPage, font, format));
+    }
+}
+
+static class ImagePdf
+{
+    public static void WritePhoto(Stream output, Bitmap photo, string paper)
+    {
+        double w = 595.276, h = 841.890;
+        switch (paper) {
+            case "A3": w = 841.890; h = 1190.551; break;
+            case "A5": w = 419.528; h = 595.276; break;
+            case "Letter": w = 612; h = 792; break;
+            case "Legal": w = 612; h = 1008; break;
+        }
+        if (photo.Width > photo.Height) { double swap = w; w = h; h = swap; }
+        using (var jpeg = new MemoryStream())
+        using (var parameters = new EncoderParameters(1)) {
+            parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 95L);
+            var encoder = Array.Find(ImageCodecInfo.GetImageEncoders(), c => c.FormatID == ImageFormat.Jpeg.Guid);
+            photo.Save(jpeg, encoder, parameters);
+            WritePages(output, 1, w, h, photo.Width, photo.Height, 18, i => jpeg.ToArray());
+        }
+    }
+
+    public static void WritePages(Stream output, int pages, double w, double h, int width, int height,
+        double margin, Func<int, byte[]> render)
+    {
+        double scale = Math.Min((w - 2 * margin) / width, (h - 2 * margin) / height);
+        double dw = margin == 0 ? w : width * scale, dh = margin == 0 ? h : height * scale;
+        var draw = Encoding.ASCII.GetBytes(Format("q {0:0.###} 0 0 {1:0.###} {2:0.###} {3:0.###} cm /PageImage Do Q\n",
+            dw, dh, (w - dw) / 2, (h - dh) / 2));
         var offsets = new long[3 + pages * 3];
         Write(output, "%PDF-1.4\n");
         Object(output, offsets, 1, "<< /Type /Catalog /Pages 2 0 R >>");
@@ -98,10 +131,10 @@ static class TextPrinting
         Object(output, offsets, 2, Format("<< /Type /Pages /Count {0} /Kids [{1}] >>", pages, kids));
         for (int i = 0; i < pages; i++) {
             int page = 3 + i * 3;
-            Object(output, offsets, page, Format("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.276 841.890] /Resources << /XObject << /PageImage {0} 0 R >> >> /Contents {1} 0 R >>", page + 1, page + 2));
-            var jpeg = RenderPage(lines, i * LinesPerPage, font, format);
-            StreamObject(output, offsets, page + 1, Format("/Type /XObject /Subtype /Image /Width {0} /Height {1} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode ", Width, Height), jpeg);
-            StreamObject(output, offsets, page + 2, "", Encoding.ASCII.GetBytes("q 595.276 0 0 841.890 0 0 cm /PageImage Do Q\n"));
+            Object(output, offsets, page, Format("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {2} {3}] /Resources << /XObject << /PageImage {0} 0 R >> >> /Contents {1} 0 R >>", page + 1, page + 2, w, h));
+            var jpeg = render(i);
+            StreamObject(output, offsets, page + 1, Format("/Type /XObject /Subtype /Image /Width {0} /Height {1} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode ", width, height), jpeg);
+            StreamObject(output, offsets, page + 2, "", draw);
         }
         long xref = output.Position;
         Write(output, Format("xref\n0 {0}\n0000000000 65535 f \n", offsets.Length));

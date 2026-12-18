@@ -77,12 +77,12 @@ function adjust() {
     fill(el("color"), [standard].concat(printer && printer.color ? [["mono", "黑白"], ["color", "彩色"]] : []));
     fill(el("duplex"), [standard].concat(printer && printer.duplex ?
         [["one", "单面"], ["long", "双面 · 长边"], ["short", "双面 · 短边"]] : []));
-    const ippPdfRequired = printer && printer.ippDirect && state.draft && !state.draft.pagePreview;
+    const ippPhoto = printer && printer.ippDirect && state.draft && !state.draft.pagePreview;
     const allPagesOnly = printer && printer.ippDirect && !printer.pageRanges;
     el("pages").disabled = Boolean(allPagesOnly);
-    el("ipp-print-note").textContent = ippPdfRequired ? "IPP 直连需要 PDF、Office 文件或粘贴文本。" :
+    el("ipp-print-note").textContent = ippPhoto ? "照片将自动转为单页 PDF，按比例居中打印。默认按 A4 排版。" :
         allPagesOnly ? "这台 IPP 打印机仅支持整份打印。" : "";
-    el("submit").disabled = !state.draft || !printer || ippPdfRequired || state.config.paused || state.sending || state.loadingFile;
+    el("submit").disabled = !state.draft || !printer || state.config.paused || state.sending || state.loadingFile;
     el("prepare-text").disabled = state.config.paused || state.loadingFile;
     el("file-mode").disabled = el("text-mode").disabled = state.loadingFile;
 }

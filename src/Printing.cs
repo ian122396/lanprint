@@ -159,6 +159,10 @@ static class Printing
                 if (inspect) {
                     using (var preview = item.Render(1, 680)) preview.Save(PreviewPath(id, 1), ImageFormat.Jpeg);
                     result.count = item.Count;
+                } else if (mode == "--photo-pdf") {
+                    using (var bitmap = item.Render(1, 5000))
+                    using (var output = File.Create(Data.FileOf(id, ".photo.pdf")))
+                        ImagePdf.WritePhoto(output, bitmap, job.paper);
                 } else {
 #if TEST
                     foreach (int page in job.pages) using (item.Render(page, 680)) { }
