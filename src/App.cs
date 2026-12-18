@@ -620,8 +620,8 @@ static class App
             if (job.state == "draft") {
                 if (job.owner != session.owner) throw new Problem(404, "任务不存在或已过期。");
                 if (config.paused) throw new Problem(409, "管理员已暂停接单。");
-                if (options == null || options.copies < 1 || options.copies > 10)
-                    throw new Problem(400, "份数须在 1 至 10 之间。");
+                if (options == null || options.copies < 1)
+                    throw new Problem(400, "份数必须是正整数。");
                 var printer = Enabled(session).FirstOrDefault(p => p.name == options.printer);
                 if (printer == null) throw new Problem(403, "当前账号无权使用这台打印机，或打印机已停用。");
                 if (options.paper != "default" && !printer.sizes.Contains(options.paper)) throw new Problem(400, "所选纸张不可用。");
@@ -632,7 +632,7 @@ static class App
                 int[] pages = Pages(options.pages, job.count);
                 if (printer.ippDirect && pages.Length != job.count && !printer.pageRanges)
                     throw new Problem(400, "这台打印机的 IPP 接口不支持指定页码，请打印整份文件。");
-                if (pages.Length * options.copies > 500) throw new Problem(400, "每个任务最多打印 500 面，请减少页码或份数。");
+                if ((long)pages.Length * options.copies > 500) throw new Problem(400, "每个任务最多打印 500 面，请减少页码或份数。");
                 if (store.All().Count(j => j.state == "queued" || j.state == "sending") >= 50)
                     throw new Problem(429, "打印队列已满，请稍后再试。");
                 job.printer = printer.name;

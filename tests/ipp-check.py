@@ -169,15 +169,18 @@ def test(exe, root, printer):
 
         options = {"printer": queue, "copies": 1, "paper": "default", "duplex": "default", "color": "default"}
         first = request(regular, "/api/text", {"text": "Line of text\n" * 150})["id"]
+        for invalid in (0, 501, 2147483647):
+            request(regular, "/api/submit/" + first, {**options, "copies": invalid}, 400)
+        assert not printer.prints
         for _ in range(3):
-            request(regular, "/api/submit/" + first, {**options, "copies": 2})
+            request(regular, "/api/submit/" + first, {**options, "copies": 25})
         until(lambda: (job(first).get("ippStatus") or {}).get("printerReasons"))
         item = job(first)
         assert item["ippStatus"]["state"] == 6 and item["ippStatus"]["id"] == 81
         assert "media-empty-error" in item["ippStatus"]["printerReasons"]
         assert item["spoolId"] == 0 and len(printer.prints) == 1
         args, pdf = printer.prints[0]
-        assert item["count"] > 1 and args["copies"] == [struct.pack("!i", 2)]
+        assert item["count"] > 1 and args["copies"] == [struct.pack("!i", 25)]
         assert args["multiple-document-handling"] == [b"separate-documents-collated-copies"]
         assert args["ipp-attribute-fidelity"] == [b"\x01"]
         assert args["document-format"] == [b"application/pdf"] and pdf.startswith(b"%PDF-")
@@ -244,7 +247,7 @@ def test(exe, root, printer):
         assert job(third)["state"] == "uncertain" and job(third)["spoolId"] == 0
         assert all(not (root / "files" / (key + ".request")).exists() for key in (first, second, third))
         control = create_job()
-        request(regular, "/api/submit/" + control, options)
+        request(regular, "/api/submit/" + control, {**options, "copies": 500})
         until(lambda: job(control).get("spoolId") == 812)
         assert len(printer.prints) == 3 + photo_count
         assert printer.unexpected_headers == 0
